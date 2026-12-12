@@ -2,6 +2,14 @@
 
 在侧边栏会话行的右键菜单里加一项「彻底删除会话…」，删除时先把日志送进 Windows 回收站，再从列表移除。
 
+## 安装
+
+1. 打开 DSH 的插件页，点「添加插件」
+2. 填 https://github.com/YTJS1206/deepy-session-purger ，或者把仓库下载到本地后选这个目录
+3. 装完按提示刷新页面
+
+只支持 Windows（送回收站用 PowerShell 调 Microsoft.VisualBasic 接口）。
+
 ## 怎么用
 
 1. 在侧边栏某个会话行上点右键
