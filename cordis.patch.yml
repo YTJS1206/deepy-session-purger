@@ -1,0 +1,3 @@
+- insert:
+    - id: deepy-session-purger
+      name: '@local/deepy-session-purger'

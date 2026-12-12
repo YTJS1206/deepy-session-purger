@@ -1,0 +1,202 @@
+/**
+ * Deepy 彻底删除会话：Client 半边。
+ *
+ * 右键会话行 → 「彻底删除会话…」→ 确认：
+ *   1) 调 DSH 自带的归档接口，把这条会话从工作区里摘掉，侧边栏那一行立即消失
+ *      （这是浏览器端就有的接口，刷新页面就生效，不需要重启 DSH）
+ *   2) 把日志送进 Windows 回收站：
+ *      - 优先用独立辅助进程 127.0.0.1:18768（不需要重启 DSH）
+ *      - 没启动时退回 Host 插件 127.0.0.1:18767
+ */
+window.__ModuleLoader__.load({
+  id: '@local/deepy-session-purger',
+  factory(require) {
+    const NS = 'deepy.purge'
+    const HELPER_DELETE = 'http://127.0.0.1:18768/delete'
+    const HELPER_PING = 'http://127.0.0.1:18768/ping'
+    const HOST_DELETE = 'http://127.0.0.1:18767/delete'
+    const HOST_PING = 'http://127.0.0.1:18767/ping'
+
+    const LOCALES = {
+      zh: {
+        menu: '彻底删除会话…',
+        menuRunning: '彻底删除会话（运行中不可删）',
+        confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志送进 Windows 回收站；如果日志清理失败，刷新后它可能会重新出现。',
+        done: '已彻底删除，日志在 Windows 回收站里',
+        doneEmpty: '已彻底删除（没有找到可清理的日志文件）',
+        doneBackup: '已删除，日志移进了 .dsh 的备份目录（回收站辅助进程没启动）',
+        archivedOnly: '会话已从列表移除，但日志没清理成功；刷新后它可能会重新出现',
+        failed: '删除失败：日志没能送进回收站，会话保持原样',
+        archiveFailed: '删除失败：会话没能从列表移除',
+        running: '会话正在运行，先停止再删除',
+      },
+      en: {
+        menu: 'Delete session forever…',
+        menuRunning: 'Delete session (running)',
+        confirm: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log goes to the Windows Recycle Bin. If log cleanup fails, the row may reappear after a refresh. A successful delete can be restored from the Recycle Bin.',
+        done: 'Deleted; the log is in the Windows Recycle Bin',
+        doneEmpty: 'Deleted (no session log files were found to clean up)',
+        doneBackup: 'Deleted; the log went to the .dsh backup folder (recycle helper not running)',
+        archivedOnly: 'Session removed from the list, but log cleanup failed; the row may reappear after a refresh',
+        failed: 'Delete failed: the log could not be recycled; the session is unchanged',
+        archiveFailed: 'Delete failed: the session could not be removed from the list',
+        running: 'The session is running; stop it first',
+      },
+    }
+
+    async function fetchJson(url, options) {
+      const response = await fetch(url, options)
+      if (!response.ok) throw new Error('http ' + response.status)
+      return response.json().catch(() => ({}))
+    }
+
+    async function helperAlive() {
+      try {
+        const data = await fetchJson(HELPER_PING, { cache: 'no-store' })
+        return data && data.ok === true
+      } catch {
+        return false
+      }
+    }
+
+    /** 宿主是不是「会 detach 的新版」：新版 /ping 带 recycle: true。 */
+    async function hostIsCurrent() {
+      try {
+        const response = await fetch(HOST_PING, { cache: 'no-store' })
+        if (!response.ok) return false
+        const data = await response.json().catch(() => ({}))
+        return data?.recycle === true
+      } catch {
+        return false
+      }
+    }
+
+    async function hostDelete(sessionId) {
+      const response = await fetch(HOST_DELETE, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      })
+      if (response.status === 409) return { ok: false, recycled: 0, via: 'running' }
+      if (!response.ok) throw new Error('host http ' + response.status)
+      const data = await response.json().catch(() => ({}))
+      return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'host-recycle' }
+    }
+
+    async function disposeLog(sessionId) {
+      if (await hostIsCurrent()) {
+        try {
+          return await hostDelete(sessionId)
+        } catch {
+          return { ok: false, recycled: 0, via: 'none' }
+        }
+      }
+      // 旧宿主只会把文件挪进备份目录，不碰工作区引用，所以这里只走辅助进程
+      if (await helperAlive()) {
+        try {
+          const data = await fetchJson(HELPER_DELETE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId }),
+          })
+          return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'helper' }
+        } catch {
+          return { ok: false, recycled: 0, via: 'helper' }
+        }
+      }
+      return { ok: false, recycled: 0, via: 'none' }
+    }
+
+    async function purgeSession(ctx, sessionId, t, notify) {
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        if (!window.confirm(t('confirm'))) return
+      }
+      // 1) 先把这一行从会话列表里移除：点了就有反馈，不用等磁盘操作
+      let removed = false
+      try {
+        if (typeof ctx.sessions.handleSessionRemoved === 'function') {
+          ctx.sessions.handleSessionRemoved(sessionId)
+          removed = true
+        }
+      } catch (error) {
+        removed = false
+      }
+      // 兜底：拿不到列表操作能力时才退回归档
+      if (!removed) {
+        try {
+          await ctx.workspaces.archiveSession(sessionId, { stopActivity: true })
+          removed = true
+        } catch (error) {
+          removed = false
+        }
+      }
+      if (!removed) {
+        notify(t('archiveFailed'), false)
+        return
+      }
+      // 2) 新版宿主：它自己会「回收站 + 从工作区摘掉」，一步到位
+      if (await hostIsCurrent()) {
+        try {
+          const result = await hostDelete(sessionId)
+          if (result.ok) {
+            notify(result.recycled > 0 ? t('done') : t('doneEmpty'), true)
+            return
+          }
+          if (result.via === 'running') {
+            notify(t('running'), false)
+            return
+          }
+        } catch {
+          // 落到下面的旧宿主路径
+        }
+        notify(t('archivedOnly'), false)
+        return
+      }
+      // 3) 旧宿主：先让宿主把这条会话归档隐藏（否则列表过一会会从
+      //    workspace 的 sessionIds 同步回来），再让辅助进程把日志送回收站
+      let hidden = false
+      try {
+        await ctx.workspaces.archiveSession(sessionId, { stopActivity: true })
+        hidden = true
+      } catch {
+        hidden = false
+      }
+      const disposal = await disposeLog(sessionId)
+      if (!disposal.ok) {
+        notify(hidden ? t('archivedOnly') : t('failed'), false)
+        return
+      }
+      if (disposal.via === 'helper') notify(disposal.recycled > 0 ? t('done') : t('doneEmpty'), true)
+      else notify(t('doneBackup'), true)
+    }
+
+    return {
+      inject: ['contextMenus', 'locale', 'sessions', 'workspaces'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, LOCALES), 'deepy-session-purger: dictionaries')
+        const t = ctx.locale.bind(NS)
+        ctx.effect(() => ctx.contextMenus.register({
+          id: 'deepy.purge.session',
+          target: 'session',
+          order: 900,
+          observe: () => [ctx.sessions.list, ctx.locale],
+          resolve: (target) => {
+            const row = ctx.sessions.list.getSnapshot().byId[target.sessionId]
+            const running = row ? row.running === true : false
+            return [{
+              id: 'purge',
+              label: running ? t('menuRunning') : t('menu'),
+              separatorBefore: true,
+              disabled: running,
+              run: () => {
+                void purgeSession(ctx, target.sessionId, t, (text, success) => {
+                  ctx.contextMenus.notify(text, success)
+                })
+              },
+            }]
+          },
+        }), 'deepy-session-purger: session menu')
+      },
+    }
+  },
+})
