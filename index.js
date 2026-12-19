@@ -211,7 +211,7 @@ async function pruneStaleArchives(ctx) {
   }
 }
 
-/** 回收站辅助进程是否在跑。 */
+/** 删除辅助进程是否在跑。 */
 async function helperAlive() {
   try {
     const response = await fetch('http://127.0.0.1:' + HELPER_PORT + '/ping', {
@@ -235,7 +235,7 @@ async function ensureHelper() {
     })
     child.unref()
   } catch {
-    // 拉不起来就退回宿主自己的回收站逻辑
+    // 拉不起来就由宿主自己直接删
   }
 }
 
