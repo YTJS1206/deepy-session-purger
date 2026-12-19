@@ -11,15 +11,31 @@
 window.__ModuleLoader__.load({
   id: '@local/deepy-session-purger',
   factory(require) {
+    const React = require('react')
+    const h = React.createElement
     const NS = 'deepy.purge'
     const HELPER_DELETE = 'http://127.0.0.1:18768/delete'
     const HELPER_PING = 'http://127.0.0.1:18768/ping'
     const HOST_DELETE = 'http://127.0.0.1:18767/delete'
     const HOST_PING = 'http://127.0.0.1:18767/ping'
 
+    /** 右键菜单里的垃圾桶图标。 */
+    function PurgeTrashIcon() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true,
+      },
+      h('path', { d: 'M4 7h16' }),
+      h('path', { d: 'M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' }),
+      h('path', { d: 'M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12' }),
+      h('path', { d: 'M10 11v6' }),
+      h('path', { d: 'M14 11v6' }))
+    }
+
     const LOCALES = {
       zh: {
-        menu: '彻底删除会话…',
+        menu: '彻底删除会话',
         menuRunning: '彻底删除会话（运行中不可删）',
         confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志送进 Windows 回收站；如果日志清理失败，刷新后它可能会重新出现。',
         done: '已彻底删除，日志在 Windows 回收站里',
@@ -31,7 +47,7 @@ window.__ModuleLoader__.load({
         running: '会话正在运行，先停止再删除',
       },
       en: {
-        menu: 'Delete session forever…',
+        menu: 'Delete session forever',
         menuRunning: 'Delete session (running)',
         confirm: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log goes to the Windows Recycle Bin. If log cleanup fails, the row may reappear after a refresh. A successful delete can be restored from the Recycle Bin.',
         done: 'Deleted; the log is in the Windows Recycle Bin',
@@ -197,10 +213,13 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['contextMenus', 'locale', 'sessions', 'workspaces', 'uiWorkspace'],
+      inject: ['contextMenus', 'locale', 'slots', 'sessions', 'workspaces', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, LOCALES), 'deepy-session-purger: dictionaries')
         const t = ctx.locale.bind(NS)
+        ctx.slots.inject('contextMenu.icon', function* () {
+          yield ctx.slots.register({ name: 'contextMenu.icon', key: 'deepy.purge.trash' }, PurgeTrashIcon)
+        })
         ctx.effect(() => ctx.contextMenus.register({
           id: 'deepy.purge.session',
           target: 'session',
@@ -212,6 +231,7 @@ window.__ModuleLoader__.load({
             return [{
               id: 'purge',
               label: running ? t('menuRunning') : t('menu'),
+              icon: { key: 'deepy.purge.trash' },
               separatorBefore: true,
               disabled: running,
               run: () => {
