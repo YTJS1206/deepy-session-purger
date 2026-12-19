@@ -107,10 +107,31 @@ window.__ModuleLoader__.load({
       return { ok: false, recycled: 0, via: 'none' }
     }
 
+    /** 这条会话现在是不是正显示在主视图里。 */
+    function isViewingSession(ctx, sessionId) {
+      try {
+        const row = ctx.sessions.list.getSnapshot().byId[sessionId]
+        return !!row && ((row.retainedBy && row.retainedBy.mainView) || 0) > 0
+      } catch {
+        return false
+      }
+    }
+
+    /** 当前会话被删后，切到新会话界面，别停在已经删掉的会话里。 */
+    function leaveCurrentSession(ctx) {
+      try {
+        ctx.uiWorkspace.startSession()
+      } catch {
+        // 切不过去不影响删除结果
+      }
+    }
+
     async function purgeSession(ctx, sessionId, t, notify) {
       if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
         if (!window.confirm(t('confirm'))) return
       }
+      // 删除前先记住：这条会话是不是正显示在主视图里
+      const wasCurrent = isViewingSession(ctx, sessionId)
       // 1) 先把这一行从会话列表里移除：点了就有反馈，不用等磁盘操作
       let removed = false
       try {
@@ -134,22 +155,27 @@ window.__ModuleLoader__.load({
         notify(t('archiveFailed'), false)
         return
       }
+      // 删的是当前正在看的会话：删完离开它，切到新会话
+      const finish = (text, success) => {
+        notify(text, success)
+        if (wasCurrent) leaveCurrentSession(ctx)
+      }
       // 2) 新版宿主：它自己会「回收站 + 从工作区摘掉」，一步到位
       if (await hostIsCurrent()) {
         try {
           const result = await hostDelete(sessionId)
           if (result.ok) {
-            notify(result.recycled > 0 ? t('done') : t('doneEmpty'), true)
+            finish(result.recycled > 0 ? t('done') : t('doneEmpty'), true)
             return
           }
           if (result.via === 'running') {
-            notify(t('running'), false)
+            finish(t('running'), false)
             return
           }
         } catch {
           // 落到下面的旧宿主路径
         }
-        notify(t('archivedOnly'), false)
+        finish(t('archivedOnly'), false)
         return
       }
       // 3) 旧宿主：先让宿主把这条会话归档隐藏（否则列表过一会会从
@@ -163,15 +189,15 @@ window.__ModuleLoader__.load({
       }
       const disposal = await disposeLog(sessionId)
       if (!disposal.ok) {
-        notify(hidden ? t('archivedOnly') : t('failed'), false)
+        finish(hidden ? t('archivedOnly') : t('failed'), false)
         return
       }
-      if (disposal.via === 'helper') notify(disposal.recycled > 0 ? t('done') : t('doneEmpty'), true)
-      else notify(t('doneBackup'), true)
+      if (disposal.via === 'helper') finish(disposal.recycled > 0 ? t('done') : t('doneEmpty'), true)
+      else finish(t('doneBackup'), true)
     }
 
     return {
-      inject: ['contextMenus', 'locale', 'sessions', 'workspaces'],
+      inject: ['contextMenus', 'locale', 'sessions', 'workspaces', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, LOCALES), 'deepy-session-purger: dictionaries')
         const t = ctx.locale.bind(NS)
