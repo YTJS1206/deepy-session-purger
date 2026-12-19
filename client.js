@@ -232,6 +232,7 @@ window.__ModuleLoader__.load({
               id: 'purge',
               label: running ? t('menuRunning') : t('menu'),
               icon: { key: 'deepy.purge.trash' },
+              danger: true,
               separatorBefore: true,
               disabled: running,
               run: () => {
