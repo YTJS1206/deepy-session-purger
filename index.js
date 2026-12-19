@@ -2,16 +2,15 @@
  * Deepy 彻底删除会话：Host 半边。
  *
  * 浏览器的侧边栏没有真正的删除接口，只有归档。这里在 DSH 进程里做两件事：
- *   1) 归档会话（从侧边栏移走，立即生效，用的就是 DSH 自己的归档）
- *   2) 把会话的持久化日志和头部文件送进 Windows 回收站
- *      顺带删掉投影缓存，这样重启后它也不会再出现在会话列表里
+ *   1) 把会话的持久化日志和头部文件直接删掉（不进回收站），顺带删投影缓存
+ *   2) 把会话从工作区的 sessionIds 里摘掉，列表里那一行才会消失
  *
  * 对外只有一个本机端点，供浏览器端插件调用：
  *   POST http://127.0.0.1:18767/delete  {"sessionId":"session-..."}
  *   GET  http://127.0.0.1:18767/ping
  */
 import { createServer } from 'node:http'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -63,33 +62,15 @@ function findSessionEntries(sessionId) {
   return found
 }
 
-/** 用 Windows 自己的回收站 API 把这些路径删进回收站（可还原）。 */
-function recyclePaths(paths) {
-  return new Promise((resolve, reject) => {
-    if (paths.length === 0) {
-      resolve(0)
-      return
-    }
-    const quote = (value) => "'" + String(value).replace(/'/g, "''") + "'"
-    const script = [
-      'Add-Type -AssemblyName Microsoft.VisualBasic',
-      'foreach ($p in @(' + paths.map(quote).join(', ') + ')) {',
-      '  if (-not (Test-Path -LiteralPath $p)) { continue }',
-      '  if (Test-Path -LiteralPath $p -PathType Container) {',
-      '    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
-      '  } else {',
-      '    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
-      '  }',
-      '}',
-    ].join('\n')
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      windowsHide: true,
-      timeout: 20000,
-    }, (error) => {
-      if (error) reject(error)
-      else resolve(paths.length)
-    })
-  })
+/** 直接删除这些路径（目录递归删掉），不进回收站。返回实际删掉的条目数。 */
+function removePaths(paths) {
+  let removed = 0
+  for (const target of paths) {
+    if (!existsSync(target)) continue
+    rmSync(target, { recursive: true, force: true })
+    removed += 1
+  }
+  return removed
 }
 
 function json(response, status, payload) {
@@ -134,7 +115,7 @@ function ensureServer(ctx) {
     }
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (request.method === 'GET' && url.pathname === '/ping') {
-      json(response, 200, { ok: true, app: 'deepy-session-purger', recycle: true })
+      json(response, 200, { ok: true, app: 'deepy-session-purger', recycle: true, direct: true })
       return
     }
     if (request.method === 'POST' && url.pathname === '/delete') {
@@ -160,14 +141,14 @@ function ensureServer(ctx) {
         json(response, 409, { ok: false, error: 'session-running' })
         return
       }
-      // 先把日志送进回收站，成功后再从工作区摘掉这条会话；
-      // 反过来做的话，回收失败会留下「行没了、文件还在」。
+      // 先把日志直接删掉，成功后再从工作区摘掉这条会话；
+      // 反过来做的话，删除失败会留下「行没了、文件还在」。
       const entries = findSessionEntries(sessionId)
       let recycled = 0
       try {
-        recycled = await recyclePaths([...entries.dirs, ...entries.headers])
+        recycled = removePaths([...entries.dirs, ...entries.headers])
       } catch (error) {
-        json(response, 500, { ok: false, error: 'recycle-failed', detail: String(error?.message ?? error) })
+        json(response, 500, { ok: false, error: 'delete-failed', detail: String(error?.message ?? error) })
         return
       }
       // 侧边栏的行就是按工作区的 sessionIds 画的，摘掉后刷新一次就消失。

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "彻底删除会话：把会话日志送进 Windows 回收站，并从侧边栏移走。",
+  "description": "彻底删除会话：直接删除会话日志（不进回收站），并从侧边栏移走。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

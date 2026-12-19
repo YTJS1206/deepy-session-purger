@@ -1,17 +1,16 @@
 /**
- * Deepy 会话回收站辅助进程。
+ * Deepy 会话删除辅助进程。
  *
  * 浏览器里的插件不能直接删文件，DSH 宿主插件又不热重载，所以需要一个独立小进程：
  *   GET  http://127.0.0.1:18768/ping
  *   POST http://127.0.0.1:18768/delete  {"sessionId":"session-..."}
- * 它只负责把会话日志目录和头部文件送进 Windows 回收站，并清掉投影缓存；
- * 侧边栏那一行由浏览器端插件调用 DSH 自带的归档接口移除。
+ * 它负责直接删除会话日志目录和头部文件（不进回收站），并清掉投影缓存；
+ * 侧边栏那一行由浏览器端插件调用 DSH 自带的移除接口移除。
  *
  * 常驻运行：DSH 启动时宿主插件会拉起它，已经有一个实例时新实例直接退出。
  * 手动启动：node helper.cjs
  */
 const http = require('node:http')
-const { execFile } = require('node:child_process')
 const { existsSync, readdirSync, rmSync, statSync } = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -58,32 +57,15 @@ function findSessionEntries(sessionId) {
   return found
 }
 
-function recyclePaths(paths) {
-  return new Promise((resolve, reject) => {
-    if (paths.length === 0) {
-      resolve(0)
-      return
-    }
-    const quote = (value) => "'" + String(value).replace(/'/g, "''") + "'"
-    const script = [
-      'Add-Type -AssemblyName Microsoft.VisualBasic',
-      'foreach ($p in @(' + paths.map(quote).join(', ') + ')) {',
-      '  if (-not (Test-Path -LiteralPath $p)) { continue }',
-      '  if (Test-Path -LiteralPath $p -PathType Container) {',
-      '    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
-      '  } else {',
-      '    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
-      '  }',
-      '}',
-    ].join('\n')
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      windowsHide: true,
-      timeout: 20000,
-    }, (error) => {
-      if (error) reject(error)
-      else resolve(paths.length)
-    })
-  })
+/** 直接删除这些路径（目录递归删掉），不进回收站。返回实际删掉的条目数。 */
+function removePaths(paths) {
+  let removed = 0
+  for (const target of paths) {
+    if (!existsSync(target)) continue
+    rmSync(target, { recursive: true, force: true })
+    removed += 1
+  }
+  return removed
 }
 
 function json(response, status, payload) {
@@ -126,7 +108,7 @@ const server = http.createServer(async (request, response) => {
   }
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   if (request.method === 'GET' && url.pathname === '/ping') {
-    json(response, 200, { ok: true, app: 'deepy-session-purger-helper', recycle: true })
+    json(response, 200, { ok: true, app: 'deepy-session-purger-helper', recycle: false, direct: true })
     return
   }
   if (request.method === 'POST' && url.pathname === '/delete') {
@@ -145,9 +127,9 @@ const server = http.createServer(async (request, response) => {
     const entries = findSessionEntries(sessionId)
     let recycled = 0
     try {
-      recycled = await recyclePaths([...entries.dirs, ...entries.headers])
+      recycled = removePaths([...entries.dirs, ...entries.headers])
     } catch (error) {
-      json(response, 500, { ok: false, error: 'recycle-failed', detail: String(error?.message ?? error) })
+      json(response, 500, { ok: false, error: 'delete-failed', detail: String(error?.message ?? error) })
       return
     }
     const cache = path.join(dshRoot(), 'storages', 'session_projcache', 'sessions', sessionId + '.json')

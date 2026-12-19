@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Delete session",
-    "description": "Adds a right-click action on sidebar session rows that sends the session log to the Windows Recycle Bin, then removes it from the list."
+    "description": "Adds a right-click action on sidebar session rows that deletes the session log directly (no Recycle Bin) and removes it from the list."
   }
 }

@@ -37,24 +37,24 @@ window.__ModuleLoader__.load({
       zh: {
         menu: '彻底删除会话',
         menuRunning: '彻底删除会话（运行中不可删）',
-        confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志送进 Windows 回收站；如果日志清理失败，刷新后它可能会重新出现。',
-        done: '已彻底删除，日志在 Windows 回收站里',
+        confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志直接删掉（不进回收站，无法恢复）；如果删除失败，刷新后它可能会重新出现。',
+        done: '已彻底删除，日志已永久删除',
         doneEmpty: '已彻底删除（没有找到可清理的日志文件）',
-        doneBackup: '已删除，日志移进了 .dsh 的备份目录（回收站辅助进程没启动）',
-        archivedOnly: '会话已从列表移除，但日志没清理成功；刷新后它可能会重新出现',
-        failed: '删除失败：日志没能送进回收站，会话保持原样',
+        doneBackup: '已删除，日志被旧宿主移进了 .dsh 的备份目录',
+        archivedOnly: '会话已从列表移除，但日志没删干净；刷新后它可能会重新出现',
+        failed: '删除失败：日志没能删除',
         archiveFailed: '删除失败：会话没能从列表移除',
         running: '会话正在运行，先停止再删除',
       },
       en: {
         menu: 'Delete session forever',
         menuRunning: 'Delete session (running)',
-        confirm: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log goes to the Windows Recycle Bin. If log cleanup fails, the row may reappear after a refresh. A successful delete can be restored from the Recycle Bin.',
-        done: 'Deleted; the log is in the Windows Recycle Bin',
+        confirm: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log is deleted directly (not to the Recycle Bin, cannot be restored). If cleanup fails, the row may reappear after a refresh.',
+        done: 'Deleted; the log is permanently removed',
         doneEmpty: 'Deleted (no session log files were found to clean up)',
-        doneBackup: 'Deleted; the log went to the .dsh backup folder (recycle helper not running)',
-        archivedOnly: 'Session removed from the list, but log cleanup failed; the row may reappear after a refresh',
-        failed: 'Delete failed: the log could not be recycled; the session is unchanged',
+        doneBackup: 'Deleted; the log was moved to the .dsh backup folder by the old host',
+        archivedOnly: 'Session removed from the list, but the log was not fully cleaned up; the row may reappear after a refresh',
+        failed: 'Delete failed: the log could not be removed',
         archiveFailed: 'Delete failed: the session could not be removed from the list',
         running: 'The session is running; stop it first',
       },
@@ -75,13 +75,13 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 宿主是不是「会 detach 的新版」：新版 /ping 带 recycle: true。 */
+    /** 宿主是不是「会 detach 的新版」：新版 /ping 带 recycle:true 或 direct:true。 */
     async function hostIsCurrent() {
       try {
         const response = await fetch(HOST_PING, { cache: 'no-store' })
         if (!response.ok) return false
         const data = await response.json().catch(() => ({}))
-        return data?.recycle === true
+        return data?.recycle === true || data?.direct === true
       } catch {
         return false
       }
@@ -96,30 +96,26 @@ window.__ModuleLoader__.load({
       if (response.status === 409) return { ok: false, recycled: 0, via: 'running' }
       if (!response.ok) throw new Error('host http ' + response.status)
       const data = await response.json().catch(() => ({}))
-      return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'host-recycle' }
+      return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'host-delete' }
+    }
+
+    /** 让辅助进程直接删日志（不进回收站）。 */
+    async function helperDelete(sessionId) {
+      try {
+        const data = await fetchJson(HELPER_DELETE, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        })
+        return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'helper' }
+      } catch {
+        return { ok: false, recycled: 0, via: 'helper' }
+      }
     }
 
     async function disposeLog(sessionId) {
-      if (await hostIsCurrent()) {
-        try {
-          return await hostDelete(sessionId)
-        } catch {
-          return { ok: false, recycled: 0, via: 'none' }
-        }
-      }
-      // 旧宿主只会把文件挪进备份目录，不碰工作区引用，所以这里只走辅助进程
-      if (await helperAlive()) {
-        try {
-          const data = await fetchJson(HELPER_DELETE, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId }),
-          })
-          return { ok: data?.ok === true, recycled: data?.recycled ?? 0, via: 'helper' }
-        } catch {
-          return { ok: false, recycled: 0, via: 'helper' }
-        }
-      }
+      // 旧宿主只会把文件挪进备份目录，不碰工作区引用，所以这里只走辅助进程直接删
+      if (await helperAlive()) return await helperDelete(sessionId)
       return { ok: false, recycled: 0, via: 'none' }
     }
 
@@ -176,8 +172,32 @@ window.__ModuleLoader__.load({
         notify(text, success)
         if (wasCurrent) leaveCurrentSession(ctx)
       }
-      // 2) 新版宿主：它自己会「回收站 + 从工作区摘掉」，一步到位
+      // 2) 新版宿主：先让辅助进程把日志直接删掉（不进回收站），再让宿主
+      //    把会话从工作区摘掉。宿主再找文件时已经没有了，不会再动回收站。
       if (await hostIsCurrent()) {
+        if (await helperAlive()) {
+          const deletion = await helperDelete(sessionId)
+          if (!deletion.ok) {
+            finish(t('failed'), false)
+            return
+          }
+          try {
+            const result = await hostDelete(sessionId)
+            if (result.ok) {
+              finish(deletion.recycled > 0 ? t('done') : t('doneEmpty'), true)
+              return
+            }
+            if (result.via === 'running') {
+              finish(t('running'), false)
+              return
+            }
+          } catch {
+            // 宿主没摘干净，但文件已经删了
+          }
+          finish(t('archivedOnly'), false)
+          return
+        }
+        // 辅助进程不在：新版宿主自己会直接删 + 摘掉
         try {
           const result = await hostDelete(sessionId)
           if (result.ok) {
@@ -189,13 +209,13 @@ window.__ModuleLoader__.load({
             return
           }
         } catch {
-          // 落到下面的旧宿主路径
+          // 落到下面提示
         }
         finish(t('archivedOnly'), false)
         return
       }
       // 3) 旧宿主：先让宿主把这条会话归档隐藏（否则列表过一会会从
-      //    workspace 的 sessionIds 同步回来），再让辅助进程把日志送回收站
+      //    workspace 的 sessionIds 同步回来），再让辅助进程把日志直接删掉
       let hidden = false
       try {
         await ctx.workspaces.archiveSession(sessionId, { stopActivity: true })
