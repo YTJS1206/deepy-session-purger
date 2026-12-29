@@ -12,6 +12,7 @@
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,27 @@ const HELPER_PATH = fileURLToPath(new URL('./helper.cjs', import.meta.url))
 
 function dshRoot() {
   return join(homedir(), '.dsh')
+}
+
+/** 长期记忆数据库路径，与 dsh-long-term-memory 插件保持一致。 */
+function longTermMemoryDbPath() {
+  return join(process.env.DSH_HOME || dshRoot(), 'long-term-memory', 'memory.db')
+}
+
+/** 删除该会话写入长期记忆数据库的记录；全局记忆（session_id 为空）保留。 */
+function purgeLongTermMemory(sessionId) {
+  const dbPath = longTermMemoryDbPath()
+  if (!existsSync(dbPath)) return 0
+  let db
+  try {
+    db = new DatabaseSync(dbPath)
+    const result = db.prepare('DELETE FROM memories WHERE session_id = ?').run(sessionId)
+    return Number(result.changes || 0)
+  } catch {
+    return 0
+  } finally {
+    try { db?.close() } catch { /* already closed */ }
+  }
 }
 
 /** 在 .dsh/sessions 下找某个会话的目录和头部文件（工作区目录名是编码过的，逐个看）。 */
@@ -115,7 +137,13 @@ function ensureServer(ctx) {
     }
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     if (request.method === 'GET' && url.pathname === '/ping') {
-      json(response, 200, { ok: true, app: 'deepy-session-purger', recycle: true, direct: true })
+      let memory = false
+      try {
+        memory = Boolean(ctx?.tools?.get?.('memory_remember')) || existsSync(longTermMemoryDbPath())
+      } catch {
+        memory = existsSync(longTermMemoryDbPath())
+      }
+      json(response, 200, { ok: true, app: 'deepy-session-purger', recycle: true, direct: true, memory })
       return
     }
     if (request.method === 'POST' && url.pathname === '/delete') {
@@ -175,7 +203,9 @@ function ensureServer(ctx) {
       } catch {
         // 缓存清不掉不影响主流程
       }
-      json(response, 200, { ok: true, sessionId, detached, recycled })
+      // 如果安装了 dsh-long-term-memory，同步删除该会话的记忆记录。
+      const memories = purgeLongTermMemory(sessionId)
+      json(response, 200, { ok: true, sessionId, detached, recycled, memories })
       return
     }
     json(response, 404, { ok: false, error: 'not-found' })
@@ -240,7 +270,7 @@ async function ensureHelper() {
 }
 
 /** Host 插件入口。 */
-export const inject = ['workspaceRegistry', 'agents']
+export const inject = ['workspaceRegistry', 'agents', 'tools']
 
 export function apply(ctx) {
   ensureServer(ctx)

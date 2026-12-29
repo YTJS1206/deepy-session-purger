@@ -12,6 +12,7 @@
  */
 const http = require('node:http')
 const { existsSync, readdirSync, rmSync, statSync } = require('node:fs')
+const { DatabaseSync } = require('node:sqlite')
 const os = require('node:os')
 const path = require('node:path')
 
@@ -20,6 +21,26 @@ const HOST = '127.0.0.1'
 const MAX_BODY = 1_000_000
 
 const dshRoot = () => path.join(os.homedir(), '.dsh')
+
+function longTermMemoryDbPath() {
+  return path.join(process.env.DSH_HOME || dshRoot(), 'long-term-memory', 'memory.db')
+}
+
+/** 同步删除该会话的长期记忆记录，保留全局记忆（session_id 为空）。 */
+function purgeLongTermMemory(sessionId) {
+  const dbPath = longTermMemoryDbPath()
+  if (!existsSync(dbPath)) return 0
+  let db
+  try {
+    db = new DatabaseSync(dbPath)
+    const result = db.prepare('DELETE FROM memories WHERE session_id = ?').run(sessionId)
+    return Number(result.changes || 0)
+  } catch {
+    return 0
+  } finally {
+    try { db?.close() } catch { /* already closed */ }
+  }
+}
 
 function findSessionEntries(sessionId) {
   const root = path.join(dshRoot(), 'sessions')
@@ -108,7 +129,13 @@ const server = http.createServer(async (request, response) => {
   }
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   if (request.method === 'GET' && url.pathname === '/ping') {
-    json(response, 200, { ok: true, app: 'deepy-session-purger-helper', recycle: false, direct: true })
+    json(response, 200, {
+      ok: true,
+      app: 'deepy-session-purger-helper',
+      recycle: false,
+      direct: true,
+      memory: existsSync(longTermMemoryDbPath()),
+    })
     return
   }
   if (request.method === 'POST' && url.pathname === '/delete') {
@@ -138,7 +165,8 @@ const server = http.createServer(async (request, response) => {
     } catch {
       // 忽略
     }
-    json(response, 200, { ok: true, sessionId, recycled })
+    const memories = purgeLongTermMemory(sessionId)
+    json(response, 200, { ok: true, sessionId, recycled, memories })
     return
   }
   json(response, 404, { ok: false, error: 'not-found' })

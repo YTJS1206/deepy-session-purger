@@ -36,7 +36,8 @@ window.__ModuleLoader__.load({
       zh: {
         menu: '彻底删除会话',
         menuRunning: '彻底删除会话（运行中不可删）',
-        confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志直接删掉（不进回收站，无法恢复）；如果删除失败，刷新后它可能会重新出现。',
+        confirm: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志直接删掉（不进回收站，无法恢复）。如果删除失败，刷新后它可能会重新出现。',
+        confirmMemory: '确定要彻底删除这个会话吗？\n\n会话会先从侧边栏移除，再把日志直接删掉（不进回收站，无法恢复）；同时会删除这个会话对应的长期记忆。如果删除失败，刷新后它可能会重新出现。',
         done: '已彻底删除，日志已永久删除',
         doneEmpty: '已彻底删除（没有找到可清理的日志文件）',
         doneBackup: '已删除，日志被旧宿主移进了 .dsh 的备份目录',
@@ -49,6 +50,7 @@ window.__ModuleLoader__.load({
         menu: 'Delete session forever',
         menuRunning: 'Delete session (running)',
         confirm: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log is deleted directly (not to the Recycle Bin, cannot be restored). If cleanup fails, the row may reappear after a refresh.',
+        confirmMemory: 'Delete this session forever?\n\nIt leaves the sidebar immediately, then its log is deleted directly (not to the Recycle Bin, cannot be restored). Its long-term memory records are also deleted. If cleanup fails, the row may reappear after a refresh.',
         done: 'Deleted; the log is permanently removed',
         doneEmpty: 'Deleted (no session log files were found to clean up)',
         doneBackup: 'Deleted; the log was moved to the .dsh backup folder by the old host',
@@ -72,6 +74,19 @@ window.__ModuleLoader__.load({
       } catch {
         return false
       }
+    }
+
+    /** 宿主或辅助进程是否检测到长期记忆插件/数据库。 */
+    async function memoryPresent() {
+      for (const url of [HOST_PING, HELPER_PING]) {
+        try {
+          const data = await fetchJson(url, { cache: 'no-store' })
+          if (data && data.memory === true) return true
+        } catch {
+          // 探测失败就继续试另一个端点
+        }
+      }
+      return false
     }
 
     /** 宿主是不是「会 detach 的新版」：新版 /ping 带 recycle:true 或 direct:true。 */
@@ -139,7 +154,8 @@ window.__ModuleLoader__.load({
 
     async function purgeSession(ctx, sessionId, t, notify) {
       if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        if (!window.confirm(t('confirm'))) return
+        const hasMemory = await memoryPresent()
+        if (!window.confirm(t(hasMemory ? 'confirmMemory' : 'confirm'))) return
       }
       // 删除前先记住：这条会话是不是正显示在主视图里
       const wasCurrent = isViewingSession(ctx, sessionId)

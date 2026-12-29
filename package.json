@@ -1,6 +1,6 @@
 {
   "name": "@local/deepy-session-purger",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "彻底删除会话：直接删除会话日志（不进回收站），并从侧边栏移走。",
@@ -16,7 +16,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "helper.cjs"
   ],
   "dsh": {
     "bundle": {
